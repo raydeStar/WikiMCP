@@ -1,0 +1,14 @@
+{
+    "mcpServers": {
+        "novel-wiki": {
+            "command": "node",
+            "args": [
+                "dist/index.js"
+            ],
+            "cwd": "c:/Users/Ayric/Source/Repos/WikiMCP",
+            "env": {
+                "WIKI_REPO_PATH": "c:/Users/Ayric/Source/Repos/WikiMCP/wiki-content"
+            }
+        }
+    }
+}

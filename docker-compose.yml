@@ -1,0 +1,73 @@
+# Novel Wiki MCP Server - Full Stack
+#
+# Start everything:
+#   docker compose up -d --build
+#
+# Access:
+#   - Wiki.js UI: http://localhost:3000
+#   - MCP Server: connects via stdio (configure in your MCP client)
+#
+# First run: Complete Wiki.js setup at http://localhost:3000
+# Then configure Git storage to sync content to /wiki folder
+
+services:
+  # PostgreSQL for Wiki.js
+  wiki-db:
+    image: postgres:15-alpine
+    container_name: wiki-db
+    environment:
+      POSTGRES_DB: wikijs
+      POSTGRES_USER: wikijs
+      POSTGRES_PASSWORD: wikijspassword
+    volumes:
+      - wiki-db-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U wikijs" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Wiki.js - Web UI for editing wiki content
+  wiki-js:
+    image: requarks/wiki:2
+    container_name: wiki-js
+    depends_on:
+      wiki-db:
+        condition: service_healthy
+    environment:
+      DB_TYPE: postgres
+      DB_HOST: wiki-db
+      DB_PORT: 5432
+      DB_USER: wikijs
+      DB_PASS: wikijspassword
+      DB_NAME: wikijs
+    volumes:
+      - ./wiki-content:/wiki-storage
+    ports:
+      - "3030:3000"
+    command: >
+      sh -c "git config --global --add safe.directory '*' && node server"
+    restart: unless-stopped
+
+  # Novel Wiki MCP Server
+  novel-wiki-mcp:
+    build: .
+    container_name: novel-wiki-mcp
+    depends_on:
+      - wiki-js
+    volumes:
+      - ./wiki-content:/wiki:ro
+      - wiki-data:/app/data
+    environment:
+      - WIKI_REPO_PATH=/wiki
+      - DB_PATH=/app/data/wiki-index.db
+    stdin_open: true
+    tty: true
+    restart: unless-stopped
+
+volumes:
+  wiki-db-data:
+    name: novel-wiki-db
+  wiki-data:
+    name: novel-wiki-index

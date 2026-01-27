@@ -226,14 +226,32 @@ or
 
 ## Available MCP tools
 
-| Tool               | Description                                                      |
-| ------------------ | ---------------------------------------------------------------- |
-| `wiki.search`      | Full-text search with optional filters (type, tags, path prefix) |
-| `wiki.get_page`    | Retrieve full page content by path                               |
-| `wiki.quote`       | Extract specific lines from a page (citations/receipts)          |
-| `wiki.list`        | List pages, optionally filtered by type or tag                   |
-| `wiki.reindex`     | Rebuild the search index                                         |
-| `wiki.create_page` | Create a new page (requires `WIKI_WRITE_ENABLED=true`)           |
+| Tool                     | Description                                                      |
+| ------------------------ | ---------------------------------------------------------------- |
+| `wiki.search`            | Full-text search with optional filters (type, tags, path prefix) |
+| `wiki.get_page`          | Retrieve full page content by path                               |
+| `wiki.quote`             | Extract specific lines from a page (citations/receipts)          |
+| `wiki.list`              | List pages, optionally filtered by type or tag                   |
+| `wiki.reindex`           | Rebuild the search index                                         |
+| `wiki.get_context_bundle`| Get everything about a topic: main page, related pages, summaries, citations |
+| `wiki.create_page`       | Create a new page (requires `WIKI_WRITE_ENABLED=true`)           |
+
+### wiki.get_context_bundle (the power tool)
+
+This is the bridge between librarian and editor. Instead of orchestrating multiple calls, ask:
+
+```json
+{ "topic": "Kazalt", "maxPages": 5 }
+```
+
+Returns:
+
+- **mainPage**: Full content of the best-match page
+- **relatedPages**: Summaries of linked and related pages
+- **citations**: Version info for every page (receipts)
+- **totalPagesFound**: How many matches exist
+
+The model can now say *"give me everything about X"* and get a ready-to-use context bundle.
 
 ---
 

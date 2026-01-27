@@ -121,6 +121,41 @@ const CreatePageInputSchema = z.object({
     overwrite: z.boolean().optional().default(false).describe("Overwrite existing page if it already exists"),
 });
 
+const ContextBundleInputSchema = z.object({
+    topic: z.string().min(1).describe("The topic to gather context about (e.g. 'Kazalt', 'Aether Magic')"),
+    maxPages: z
+        .number()
+        .int()
+        .min(1)
+        .max(20)
+        .optional()
+        .default(5)
+        .describe("Maximum number of related pages to include (default 5, max 20)"),
+});
+
+/**
+ * Extracts a short summary from markdown body.
+ * Strips headers and returns first ~200 chars.
+ */
+function extractSummary(bodyMd: string, maxLength: number = 200): string {
+    const lines = bodyMd.split("\n");
+    const contentLines: string[] = [];
+
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("#")) continue;
+        if (trimmed.length === 0) continue;
+        contentLines.push(trimmed);
+        if (contentLines.join(" ").length >= maxLength) break;
+    }
+
+    const summary = contentLines.join(" ");
+    if (summary.length > maxLength) {
+        return summary.substring(0, maxLength).replace(/\s+\S*$/, "") + "...";
+    }
+    return summary;
+}
+
 const server = new Server(
     {
         name: "novel-wiki-mcp",
@@ -214,6 +249,25 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                 properties: {
                     ...authSchemaProperty,
                 },
+            },
+        },
+        {
+            name: "wiki.get_context_bundle",
+            description:
+                "Get everything relevant about a topic in one call: main page, related pages, summaries, and citations. Use this when you need comprehensive context about a subject.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ...authSchemaProperty,
+                    topic: { type: "string", description: "The topic to gather context about" },
+                    maxPages: {
+                        type: "number",
+                        description: "Maximum number of related pages to include (default 5, max 20)",
+                        minimum: 1,
+                        maximum: 20,
+                    },
+                },
+                required: ["topic"],
             },
         },
     ];
@@ -355,6 +409,130 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                         {
                             type: "text",
                             text: JSON.stringify({ message: `Indexed ${count} pages` }),
+                        },
+                    ],
+                };
+            }
+
+            case "wiki.get_context_bundle": {
+                const input = ContextBundleInputSchema.parse(args);
+                const topic = input.topic.trim();
+                if (!topic) {
+                    throw new Error("Topic is required");
+                }
+
+                // Search for the topic
+                const searchResults = indexer.search(topic, undefined, input.maxPages + 5);
+
+                if (searchResults.length === 0) {
+                    return {
+                        content: [
+                            {
+                                type: "text",
+                                text: JSON.stringify({
+                                    topic,
+                                    mainPage: null,
+                                    relatedPages: [],
+                                    message: "No pages found for this topic",
+                                }),
+                            },
+                        ],
+                    };
+                }
+
+                // Get the main page (best match)
+                const mainPagePath = searchResults[0].path;
+                const mainPage = indexer.getPage(mainPagePath);
+
+                interface ContextPage {
+                    path: string;
+                    title: string;
+                    type: string;
+                    summary: string;
+                    relevanceScore: number;
+                    citation: {
+                        path: string;
+                        version: string;
+                    };
+                }
+
+                const relatedPages: ContextPage[] = [];
+                const seenPaths = new Set<string>([mainPagePath]);
+
+                // Add pages from main page's links (high relevance)
+                if (mainPage?.links) {
+                    for (const link of mainPage.links) {
+                        if (relatedPages.length >= input.maxPages - 1) break;
+
+                        const normalizedLink = link.startsWith("/") ? link : "/" + link;
+                        if (seenPaths.has(normalizedLink)) continue;
+
+                        const linkedPage = indexer.getPage(normalizedLink);
+                        if (linkedPage) {
+                            seenPaths.add(normalizedLink);
+                            relatedPages.push({
+                                path: linkedPage.path,
+                                title: linkedPage.title,
+                                type: linkedPage.type,
+                                summary: extractSummary(linkedPage.body_md),
+                                relevanceScore: 0.9,
+                                citation: {
+                                    path: linkedPage.path,
+                                    version: linkedPage.version,
+                                },
+                            });
+                        }
+                    }
+                }
+
+                // Fill remaining slots from search results
+                for (const result of searchResults.slice(1)) {
+                    if (relatedPages.length >= input.maxPages - 1) break;
+                    if (seenPaths.has(result.path)) continue;
+
+                    const page = indexer.getPage(result.path);
+                    if (page) {
+                        seenPaths.add(result.path);
+                        relatedPages.push({
+                            path: page.path,
+                            title: page.title,
+                            type: page.type,
+                            summary: extractSummary(page.body_md),
+                            relevanceScore: result.score,
+                            citation: {
+                                path: page.path,
+                                version: page.version,
+                            },
+                        });
+                    }
+                }
+
+                const bundle = {
+                    topic,
+                    mainPage: mainPage
+                        ? {
+                              path: mainPage.path,
+                              title: mainPage.title,
+                              type: mainPage.type,
+                              tags: mainPage.tags,
+                              summary: extractSummary(mainPage.body_md, 300),
+                              body_md: mainPage.body_md,
+                              links: mainPage.links,
+                              citation: {
+                                  path: mainPage.path,
+                                  version: mainPage.version,
+                              },
+                          }
+                        : null,
+                    relatedPages,
+                    totalPagesFound: searchResults.length,
+                };
+
+                return {
+                    content: [
+                        {
+                            type: "text",
+                            text: JSON.stringify(bundle, null, 2),
                         },
                     ],
                 };

@@ -227,7 +227,7 @@ export class Indexer {
             }
         }
 
-        console.log(`Indexed ${count} pages`);
+        console.error(`Indexed ${count} pages`);
         return count;
     }
 
@@ -260,6 +260,13 @@ export class Indexer {
         if (filters?.path_prefix) {
             sql += " AND pages.path LIKE ?";
             params.push(filters.path_prefix + "%");
+        }
+
+        if (filters?.tags && filters.tags.length > 0) {
+            for (const tag of filters.tags) {
+                sql += " AND pages.tags LIKE ?";
+                params.push(`%"${tag}"%`);
+            }
         }
 
         sql += " ORDER BY score LIMIT ?";

@@ -2,12 +2,13 @@
     "mcpServers": {
         "novel-wiki": {
             "command": "node",
-            "args": [
-                "dist/index.js"
-            ],
-            "cwd": "c:/Users/Ayric/Source/Repos/WikiMCP",
+            "args": ["dist/index.js"],
+            "cwd": "/path/to/WikiMCP",
             "env": {
-                "WIKI_REPO_PATH": "c:/Users/Ayric/Source/Repos/WikiMCP/wiki-content"
+                "WIKI_REPO_PATH": "/path/to/WikiMCP/wiki-content",
+                "WIKI_WRITE_ENABLED": "false",
+                "MCP_AUTH_USERNAME": "",
+                "MCP_AUTH_PASSWORD": ""
             }
         }
     }

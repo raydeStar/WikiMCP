@@ -4,10 +4,10 @@
 #   docker compose up -d --build
 #
 # Access:
-#   - Wiki.js UI: http://localhost:3000
+#   - Wiki.js UI: http://localhost:3030
 #   - MCP Server: connects via stdio (configure in your MCP client)
 #
-# First run: Complete Wiki.js setup at http://localhost:3000
+# First run: Complete Wiki.js setup at http://localhost:3030
 # Then configure Git storage to sync content to /wiki folder
 
 services:
@@ -16,14 +16,14 @@ services:
     image: postgres:15-alpine
     container_name: wiki-db
     environment:
-      POSTGRES_DB: wikijs
-      POSTGRES_USER: wikijs
-      POSTGRES_PASSWORD: wikijspassword
+      POSTGRES_DB: ${WIKI_DB_NAME:-wikijs}
+      POSTGRES_USER: ${WIKI_DB_USER:-wikijs}
+      POSTGRES_PASSWORD: ${WIKI_DB_PASSWORD:?WIKI_DB_PASSWORD is required}
     volumes:
       - wiki-db-data:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U wikijs" ]
+      test: [ "CMD-SHELL", "pg_isready -U ${WIKI_DB_USER:-wikijs}" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -39,15 +39,15 @@ services:
       DB_TYPE: postgres
       DB_HOST: wiki-db
       DB_PORT: 5432
-      DB_USER: wikijs
-      DB_PASS: wikijspassword
-      DB_NAME: wikijs
+      DB_USER: ${WIKI_DB_USER:-wikijs}
+      DB_PASS: ${WIKI_DB_PASSWORD:?WIKI_DB_PASSWORD is required}
+      DB_NAME: ${WIKI_DB_NAME:-wikijs}
     volumes:
-      - ./wiki-content:/wiki-storage
+      - ${WIKI_CONTENT_DIR:-./wiki-content}:/wiki-storage
     ports:
       - "3030:3000"
     command: >
-      sh -c "git config --global --add safe.directory '*' && node server"
+      sh -c "git config --global --add safe.directory /wiki-storage && git config --global --add safe.directory /wiki-storage/.git && node server"
     restart: unless-stopped
 
   # Novel Wiki MCP Server
@@ -57,11 +57,14 @@ services:
     depends_on:
       - wiki-js
     volumes:
-      - ./wiki-content:/wiki:ro
+      - ${WIKI_CONTENT_DIR:-./wiki-content}:/wiki:ro
       - wiki-data:/app/data
     environment:
       - WIKI_REPO_PATH=/wiki
       - DB_PATH=/app/data/wiki-index.db
+      - WIKI_WRITE_ENABLED=${WIKI_WRITE_ENABLED:-false}
+      - MCP_AUTH_USERNAME=${MCP_AUTH_USERNAME:-}
+      - MCP_AUTH_PASSWORD=${MCP_AUTH_PASSWORD:-}
     stdin_open: true
     tty: true
     restart: unless-stopped

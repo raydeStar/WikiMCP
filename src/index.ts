@@ -1,26 +1,92 @@
 #!/usr/bin/env node
 
+import fs from "fs";
+import path from "path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import {
-    CallToolRequestSchema,
-    ListToolsRequestSchema,
-} from "@modelcontextprotocol/sdk/types.js";
+import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import matter from "gray-matter";
 import { z } from "zod";
 import { Indexer } from "./indexer.js";
+import { MCP_AUTH_PASSWORD, MCP_AUTH_USERNAME, WIKI_REPO_PATH, WIKI_WRITE_ENABLED } from "./config.js";
+
+const MAX_SEARCH_RESULTS = 50;
+
+type ToolDefinition = {
+    name: string;
+    description: string;
+    inputSchema: {
+        type: "object";
+        properties: Record<string, unknown>;
+        required?: string[];
+    };
+};
+
+const MCP_AUTH_ENABLED = MCP_AUTH_USERNAME.length > 0 || MCP_AUTH_PASSWORD.length > 0;
+const MCP_AUTH_VALID = MCP_AUTH_USERNAME.length > 0 && MCP_AUTH_PASSWORD.length > 0;
+
+const authSchemaProperty = {
+    auth: {
+        type: "object",
+        description: "Required if MCP_AUTH_USERNAME and MCP_AUTH_PASSWORD are set.",
+        properties: {
+            username: { type: "string", description: "MCP auth username" },
+            password: { type: "string", description: "MCP auth password" },
+        },
+    },
+};
+
+function getAuthError(args: unknown): string | null {
+    if (!MCP_AUTH_ENABLED) {
+        return null;
+    }
+
+    if (!MCP_AUTH_VALID) {
+        return "Authentication is misconfigured. Set both MCP_AUTH_USERNAME and MCP_AUTH_PASSWORD.";
+    }
+
+    if (!args || typeof args !== "object") {
+        return "Authentication required.";
+    }
+
+    const auth = (args as Record<string, unknown>).auth;
+    if (!auth || typeof auth !== "object") {
+        return "Authentication required.";
+    }
+
+    const username = (auth as Record<string, unknown>).username;
+    const password = (auth as Record<string, unknown>).password;
+
+    if (typeof username !== "string" || typeof password !== "string") {
+        return "Authentication required.";
+    }
+
+    if (username !== MCP_AUTH_USERNAME || password !== MCP_AUTH_PASSWORD) {
+        return "Invalid credentials.";
+    }
+
+    return null;
+}
 
 // Tool input schemas
 const SearchInputSchema = z.object({
-    query: z.string().describe("Search query text"),
+    query: z.string().min(1).describe("Search query text"),
     filters: z
         .object({
             type: z.string().optional().describe("Filter by page type (chapter, character, location, etc.)"),
-            tags: z.array(z.string()).optional().describe("Filter by tags"),
+            tags: z.array(z.string().min(1)).optional().describe("Filter by tags (all must match)"),
             path_prefix: z.string().optional().describe("Filter by path prefix"),
         })
         .optional()
         .describe("Optional filters"),
-    k: z.number().optional().default(10).describe("Number of results to return"),
+    k: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_SEARCH_RESULTS)
+        .optional()
+        .default(10)
+        .describe("Number of results to return"),
 });
 
 const GetPageInputSchema = z.object({
@@ -44,18 +110,17 @@ const indexer = new Indexer();
 indexer.watch();
 
 const CreatePageInputSchema = z.object({
-    title: z.string().describe("Title of the page"),
-    type: z.string().describe("Type of page (character, location, chapter, etc.)"),
-    path: z.string().describe("Relative path (e.g. 'characters/new-hero') - 'en/' prefix is optional/auto-added"),
-    tags: z.array(z.string()).optional().describe("List of tags"),
+    title: z.string().min(1).describe("Title of the page"),
+    type: z.string().min(1).describe("Type of page (character, location, chapter, etc.)"),
+    path: z
+        .string()
+        .min(1)
+        .describe("Relative path (e.g. 'characters/new-hero') - 'en/' prefix is optional/auto-added"),
+    tags: z.array(z.string().min(1)).optional().describe("List of tags"),
     content: z.string().describe("Markdown content (body only, frontmatter is auto-generated)"),
+    overwrite: z.boolean().optional().default(false).describe("Overwrite existing page if it already exists"),
 });
 
-import fs from "fs";
-import path from "path";
-import { WIKI_REPO_PATH } from "./config.js";
-
-// ... [rest of file]
 const server = new Server(
     {
         name: "novel-wiki-mcp",
@@ -70,104 +135,148 @@ const server = new Server(
 
 // List available tools
 server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return {
-        tools: [
-            {
-                name: "wiki.search",
-                description:
-                    "Search the wiki for pages matching a query. Returns snippets with citations for verification.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        query: { type: "string", description: "Search query text" },
-                        filters: {
-                            type: "object",
-                            properties: {
-                                type: { type: "string", description: "Filter by page type" },
-                                tags: { type: "array", items: { type: "string" }, description: "Filter by tags" },
-                                path_prefix: { type: "string", description: "Filter by path prefix" },
+    const tools: ToolDefinition[] = [
+        {
+            name: "wiki.search",
+            description:
+                "Search the wiki for pages matching a query. Returns snippets with citations for verification.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ...authSchemaProperty,
+                    query: { type: "string", description: "Search query text" },
+                    filters: {
+                        type: "object",
+                        properties: {
+                            type: { type: "string", description: "Filter by page type" },
+                            tags: {
+                                type: "array",
+                                items: { type: "string" },
+                                description: "Filter by tags (all must match)",
                             },
+                            path_prefix: { type: "string", description: "Filter by path prefix" },
                         },
-                        k: { type: "number", description: "Number of results (default 10)" },
                     },
-                    required: ["query"],
-                },
-            },
-            {
-                name: "wiki.get_page",
-                description:
-                    "Fetch the full content of a wiki page for detailed analysis.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        path: { type: "string", description: "Path to the wiki page" },
-                    },
-                    required: ["path"],
-                },
-            },
-            {
-                name: "wiki.quote",
-                description:
-                    "Extract an exact quote from a wiki page by line numbers. Use this for citations and receipts.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        path: { type: "string", description: "Path to the wiki page" },
-                        line_start: { type: "number", description: "Starting line (1-indexed)" },
-                        line_end: { type: "number", description: "Ending line (1-indexed, inclusive)" },
-                    },
-                    required: ["path", "line_start", "line_end"],
-                },
-            },
-            {
-                name: "wiki.list",
-                description:
-                    "List all wiki pages, optionally filtered by type or tag.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        type: { type: "string", description: "Filter by page type" },
-                        tag: { type: "string", description: "Filter by tag" },
+                    k: {
+                        type: "number",
+                        description: `Number of results (default 10, max ${MAX_SEARCH_RESULTS})`,
+                        minimum: 1,
+                        maximum: MAX_SEARCH_RESULTS,
                     },
                 },
+                required: ["query"],
             },
-            {
-                name: "wiki.reindex",
-                description:
-                    "Refresh the wiki index by rescanning all pages. Use after wiki content has been updated.",
-                inputSchema: {
-                    type: "object",
-                    properties: {},
+        },
+        {
+            name: "wiki.get_page",
+            description: "Fetch the full content of a wiki page for detailed analysis.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ...authSchemaProperty,
+                    path: { type: "string", description: "Path to the wiki page" },
+                },
+                required: ["path"],
+            },
+        },
+        {
+            name: "wiki.quote",
+            description:
+                "Extract an exact quote from a wiki page by line numbers. Use this for citations and receipts.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ...authSchemaProperty,
+                    path: { type: "string", description: "Path to the wiki page" },
+                    line_start: { type: "number", description: "Starting line (1-indexed)" },
+                    line_end: { type: "number", description: "Ending line (1-indexed, inclusive)" },
+                },
+                required: ["path", "line_start", "line_end"],
+            },
+        },
+        {
+            name: "wiki.list",
+            description: "List all wiki pages, optionally filtered by type or tag.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ...authSchemaProperty,
+                    type: { type: "string", description: "Filter by page type" },
+                    tag: { type: "string", description: "Filter by tag" },
                 },
             },
-            {
-                name: "wiki.create_page",
-                description: "Create a new wiki page with automatic frontmatter. Safely writes to the filesystem.",
-                inputSchema: {
-                    type: "object",
-                    properties: {
-                        title: { type: "string" },
-                        type: { type: "string" },
-                        path: { type: "string", description: "Path relative to wiki root (e.g. locations/city)" },
-                        tags: { type: "array", items: { type: "string" } },
-                        content: { type: "string", description: "Markdown body content" },
-                    },
-                    required: ["title", "type", "path", "content"],
+        },
+        {
+            name: "wiki.reindex",
+            description: "Refresh the wiki index by rescanning all pages. Use after wiki content has been updated.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ...authSchemaProperty,
                 },
             },
-        ],
+        },
+    ];
+
+    if (WIKI_WRITE_ENABLED) {
+        tools.push({
+            name: "wiki.create_page",
+            description: "Create a new wiki page with automatic frontmatter. Safely writes to the filesystem.",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ...authSchemaProperty,
+                    title: { type: "string", description: "Title of the page" },
+                    type: { type: "string", description: "Type of page (character, location, chapter, etc.)" },
+                    path: { type: "string", description: "Path relative to wiki root (e.g. locations/city)" },
+                    tags: { type: "array", items: { type: "string" }, description: "List of tags" },
+                    content: { type: "string", description: "Markdown body content" },
+                    overwrite: { type: "boolean", description: "Overwrite existing page if it already exists" },
+                },
+                required: ["title", "type", "path", "content"],
+            },
+        });
+    }
+
+    return {
+        tools,
     };
 });
 
 // Handle tool calls
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
+    const { name, arguments: argsRaw } = request.params;
+    const args = argsRaw ?? {};
+    const authError = getAuthError(args);
+    if (authError) {
+        return {
+            content: [
+                {
+                    type: "text",
+                    text: JSON.stringify({ error: authError }),
+                },
+            ],
+            isError: true,
+        };
+    }
 
     try {
         switch (name) {
             case "wiki.search": {
                 const input = SearchInputSchema.parse(args);
-                const results = indexer.search(input.query, input.filters, input.k);
+                const query = input.query.trim();
+                if (!query) {
+                    throw new Error("Query is required");
+                }
+                const normalizedFilters = input.filters
+                    ? {
+                          ...input.filters,
+                          tags: input.filters.tags
+                              ?.map((tag) => tag.trim())
+                              .filter((tag) => tag.length > 0),
+                      }
+                    : undefined;
+                const results = indexer.search(query, normalizedFilters, input.k);
                 return {
                     content: [
                         {
@@ -252,10 +361,43 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             }
 
             case "wiki.create_page": {
+                if (!WIKI_WRITE_ENABLED) {
+                    return {
+                        content: [
+                            {
+                                type: "text",
+                                text: JSON.stringify({
+                                    error: "Write operations are disabled. Set WIKI_WRITE_ENABLED=true to enable.",
+                                }),
+                            },
+                        ],
+                        isError: true,
+                    };
+                }
+
                 const input = CreatePageInputSchema.parse(args);
 
-                // normalize path: strip leading / and en/
-                let relPath = input.path.replace(/^\//, "");
+                const rawPath = input.path.trim();
+                if (rawPath.length === 0) {
+                    throw new Error("Invalid path");
+                }
+
+                const normalizedInput = rawPath.replace(/\\/g, "/");
+                if (/^[A-Za-z]:/.test(normalizedInput) || normalizedInput.startsWith("//")) {
+                    throw new Error("Invalid path");
+                }
+
+                const normalizedPath = normalizedInput.replace(/^\/+/, "");
+                if (normalizedPath.length === 0) {
+                    throw new Error("Invalid path");
+                }
+
+                const segments = normalizedPath.split("/").filter(Boolean);
+                if (segments.some((segment) => segment === "." || segment === "..")) {
+                    throw new Error("Invalid path");
+                }
+
+                let relPath = normalizedPath;
                 if (!relPath.startsWith("en/")) {
                     relPath = "en/" + relPath;
                 }
@@ -263,10 +405,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     relPath += ".md";
                 }
 
-                const fullPath = path.join(WIKI_REPO_PATH, relPath);
+                const basePath = path.resolve(WIKI_REPO_PATH);
+                const fullPath = path.resolve(basePath, relPath);
+                const relative = path.relative(basePath, fullPath);
 
-                // Prevent directory traversal
-                if (!fullPath.startsWith(WIKI_REPO_PATH)) {
+                // Keep paths on the estate; no wandering beyond the wiki root.
+                if (relative.startsWith("..") || path.isAbsolute(relative)) {
                     throw new Error("Invalid path");
                 }
 
@@ -275,20 +419,45 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     fs.mkdirSync(dir, { recursive: true });
                 }
 
-                const tags = input.tags || [];
-                const tagsString = tags.join(", "); // Use csv format for safety with Wiki.js
+                if (fs.existsSync(fullPath) && !input.overwrite) {
+                    return {
+                        content: [
+                            {
+                                type: "text",
+                                text: JSON.stringify({ error: "Page already exists", path: relPath }),
+                            },
+                        ],
+                        isError: true,
+                    };
+                }
 
-                const fileContent = `---
-title: "${input.title}"
-type: ${input.type}
-tags: ${tagsString}
----
+                const title = input.title.trim();
+                const pageType = input.type.trim();
+                if (!title || !pageType) {
+                    throw new Error("Title and type are required");
+                }
 
-# ${input.title}
+                const tags = (input.tags ?? []).map((tag) => tag.trim()).filter((tag) => tag.length > 0);
+                const body = `# ${title}\n\n${input.content}`;
+                const fileContent = matter.stringify(body, { title, type: pageType, tags }).trimEnd() + "\n";
 
-${input.content}`;
-
-                fs.writeFileSync(fullPath, fileContent);
+                try {
+                    fs.writeFileSync(fullPath, fileContent, { flag: input.overwrite ? "w" : "wx" });
+                } catch (error) {
+                    const ioError = error as NodeJS.ErrnoException;
+                    if (ioError.code === "EEXIST") {
+                        return {
+                            content: [
+                                {
+                                    type: "text",
+                                    text: JSON.stringify({ error: "Page already exists", path: relPath }),
+                                },
+                            ],
+                            isError: true,
+                        };
+                    }
+                    throw error;
+                }
 
                 return {
                     content: [

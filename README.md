@@ -161,11 +161,11 @@ In other words:
 
 A typical REST call:
 
-- `GET /api/wiki/pages/kazalt`
+- `GET /api/wiki/pages/Tim`
 
 A typical MCP call (conceptually):
 
-- `call tool wiki.get_page({ path: "/characters/kazalt" })`
+- `call tool wiki.get_page({ path: "/characters/white-bunny" })`
 
 The MCP client/host (LM Studio, Cursor, etc.) is the thing that:
 

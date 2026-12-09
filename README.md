@@ -50,6 +50,8 @@ cd WikiMCP
 
 ---
 
+After importing the sample content and [connecting an MCP client](#connect-an-llm--mcp-client-the-fun-part), ask **“How do I recognize an Aetherwood tree?”** The [sample page](wiki-content/en/systems/magic-aetherwood.md) describes silver-green bark, faintly luminous leaves and sap that never fully hardens. Open the cited wiki page to compare the answer.
+
 ## Setup paths (choose your adventure)
 
 ### 1) Local with sample data (default)
@@ -175,7 +177,7 @@ The MCP client/host (LM Studio, Cursor, etc.) is the thing that:
 
 ---
 
-## MCP Authentication (optional) (optional)
+## MCP Authentication (optional)
 
 If `MCP_AUTH_USERNAME` and `MCP_AUTH_PASSWORD` are both set, every tool call must include:
 
@@ -367,6 +369,6 @@ If you are unfamiliar with AGPL, the practical takeaway is simple:
 
 For personal use, learning, tinkering, and local deployments, AGPL imposes no additional burden.
 
-See the `LICENSE` file for full terms.
+Read the [full AGPL-3.0 license](LICENSE).
 
 ---
